@@ -27,8 +27,9 @@ import {
 import { supabase } from './lib/supabase';
 import './App.css';
 
-type Page = 'dashboard' | 'students' | 'kiosk' | 'records' | 'classes' | 'analytics' | 'reports' | 'settings';
+type Page = 'dashboard' | 'students' | 'kiosk' | 'records' | 'classes' | 'analytics' | 'reports' | 'settings' | 'approvals';
 type PortalRole = 'admin' | 'student';
+type ApprovalStatus = 'pending' | 'approved' | 'rejected';
 
 type StudentRecord = {
   id: string;
@@ -38,6 +39,8 @@ type StudentRecord = {
   email: string | null;
   class_name: string | null;
   section: string | null;
+  branch: string | null;
+  phone: string | null;
 };
 
 type AttendanceRecord = {
@@ -45,6 +48,21 @@ type AttendanceRecord = {
   status: 'present' | 'absent' | 'late' | 'excused';
   marked_at: string;
   verification_method: string | null;
+};
+
+type AccountRequest = {
+  id: string;
+  email: string;
+  requested_role: PortalRole;
+  full_name: string | null;
+  branch: string | null;
+  phone: string | null;
+  created_at: string;
+};
+
+type AttendanceTrendPoint = {
+  date: string;
+  attendance: number;
 };
 
 type NavItem = {
@@ -64,7 +82,7 @@ const navItems: NavItem[] = [
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
-const emptyMessages: Record<Exclude<Page, 'dashboard' | 'kiosk' | 'settings'>, { title: string; description: string; icon: typeof Users }> = {
+const emptyMessages: Record<Exclude<Page, 'dashboard' | 'kiosk' | 'settings' | 'approvals'>, { title: string; description: string; icon: typeof Users }> = {
   students: { title: 'No students registered yet', description: 'Students added through the local backend will appear here.', icon: Users },
   records: { title: 'No attendance records available', description: 'Attendance records will appear after the backend returns real data.', icon: ClipboardList },
   classes: { title: 'No classes have been created', description: 'Create classes and subjects in the connected backend to manage them here.', icon: BookOpen },
@@ -79,6 +97,7 @@ function App() {
   const [authLoading, setAuthLoading] = useState(true);
   const [authMessage, setAuthMessage] = useState('');
   const [portalRole, setPortalRole] = useState<PortalRole | null>(null);
+  const [approvalStatus, setApprovalStatus] = useState<ApprovalStatus | null>(null);
 
   useEffect(() => {
     const client = supabase;
@@ -94,6 +113,7 @@ function App() {
         if (mounted) {
           setUser(null);
           setPortalRole(null);
+          setApprovalStatus(null);
           setAuthLoading(false);
         }
         return;
@@ -101,19 +121,27 @@ function App() {
 
       const { data: profile, error } = await client
         .from('profiles')
-        .select('role')
+        .select('role, approval_status')
         .eq('id', sessionUser.id)
         .maybeSingle();
 
       if (!mounted) return;
-      if (error || (profile?.role !== 'admin' && profile?.role !== 'student')) {
+      if (
+        error ||
+        (profile?.role !== 'admin' && profile?.role !== 'student') ||
+        (profile.approval_status !== 'pending' &&
+          profile.approval_status !== 'approved' &&
+          profile.approval_status !== 'rejected')
+      ) {
         await client.auth.signOut();
         setUser(null);
         setPortalRole(null);
+        setApprovalStatus(null);
         setAuthMessage('This account could not be matched to a SmartAttend AI portal.');
       } else {
         setUser(sessionUser);
         setPortalRole(profile.role as PortalRole);
+        setApprovalStatus(profile.approval_status as ApprovalStatus);
       }
       setAuthLoading(false);
     };
@@ -139,12 +167,20 @@ function App() {
     await supabase.auth.signOut();
     setUser(null);
     setPortalRole(null);
+    setApprovalStatus(null);
   };
 
   if (!supabase) return <SupabaseSetup />;
   if (authLoading) return <div className="auth-loading"><img src="/SmartAttend_AI_Logo.png" alt="SmartAttend AI" /><span>Checking your session…</span></div>;
   if (!user) return <AuthScreen supabase={supabase} message={authMessage} onMessage={setAuthMessage} />;
+  if (approvalStatus !== 'approved') {
+    return <ApprovalPendingScreen status={approvalStatus ?? 'pending'} user={user} onSignOut={signOut} />;
+  }
   if (portalRole === 'student') return <StudentPortal supabase={supabase} user={user} onSignOut={signOut} />;
+  const isOwner = user.email?.toLowerCase() === 'smartattendai1006@gmail.com';
+  const visibleNavItems = isOwner
+    ? [...navItems, { id: 'approvals' as const, label: 'Account approvals', icon: CheckCircle2 }]
+    : navItems;
 
   return (
     <div className="app-shell">
@@ -159,7 +195,7 @@ function App() {
 
         <div className="sidebar-label">Workspace</div>
         <nav className="primary-nav" aria-label="Main navigation">
-          {navItems.map((item) => {
+          {visibleNavItems.map((item) => {
             const Icon = item.icon;
             return (
               <button
@@ -195,7 +231,7 @@ function App() {
       <main className="main-content">
         <header className="topbar">
           <button className="mobile-menu" aria-label="Open navigation" onClick={() => setIsSidebarOpen(true)}><Menu size={22} /></button>
-          <div className="breadcrumb"><span>Admin portal</span><ChevronRight size={14} /><strong>{navItems.find((item) => item.id === activePage)?.label}</strong></div>
+          <div className="breadcrumb"><span>Admin portal</span><ChevronRight size={14} /><strong>{visibleNavItems.find((item) => item.id === activePage)?.label}</strong></div>
           <div className="topbar-actions">
             <button className="help-button" aria-label="Help"><CircleHelp size={19} /></button>
             <span className="account-email">{user.email}</span>
@@ -207,7 +243,8 @@ function App() {
           {activePage === 'dashboard' && <Dashboard onNavigate={navigate} />}
           {activePage === 'kiosk' && <Kiosk />}
           {activePage === 'settings' && <SettingsPage />}
-          {activePage !== 'dashboard' && activePage !== 'kiosk' && activePage !== 'settings' && <EmptyPage page={activePage} onNavigate={navigate} />}
+          {activePage === 'approvals' && isOwner && <AccountApprovals supabase={supabase} />}
+          {activePage !== 'dashboard' && activePage !== 'kiosk' && activePage !== 'settings' && activePage !== 'approvals' && <EmptyPage page={activePage} onNavigate={navigate} />}
         </div>
       </main>
     </div>
@@ -225,7 +262,7 @@ function StudentPortal({ supabase, user, onSignOut }: { supabase: SupabaseClient
     const loadAttendance = async () => {
       const { data: studentData, error: studentError } = await supabase
         .from('students')
-        .select('id, student_id, first_name, last_name, email, class_name, section')
+        .select('id, student_id, first_name, last_name, email, class_name, section, branch, phone')
         .eq('auth_user_id', user.id)
         .maybeSingle();
 
@@ -253,7 +290,112 @@ function StudentPortal({ supabase, user, onSignOut }: { supabase: SupabaseClient
     return () => { mounted = false; };
   }, [supabase, user.id]);
 
-  return <main className="student-page"><header className="student-topbar"><div className="auth-brand"><img src="/SmartAttend_AI_Logo.png" alt="SmartAttend AI" /><div><strong>SmartAttend AI</strong><span>Student portal</span></div></div><div className="student-account"><span>{user.email}</span><button className="secondary-button" onClick={onSignOut}><LogOut size={15} /> Sign out</button></div></header><div className="student-content"><div className="student-heading"><div><p className="eyebrow">Student portal</p><h1>Your attendance</h1><p>Only attendance connected to your student account is shown here.</p></div><div className="student-shield"><CheckCircle2 size={19} /> Private view</div></div>{loading ? <div className="student-empty panel"><span>Loading your attendance…</span></div> : error ? <div className="student-empty panel"><WifiOff size={26} /><strong>{error}</strong></div> : <><section className="student-summary"><div className="student-profile panel"><div className="student-profile-icon"><CircleUserRound size={22} /></div><div><span className="eyebrow">Student profile</span><h2>{student ? `${student.first_name} ${student.last_name}` : 'Profile unavailable'}</h2><p>{student?.student_id ?? '—'}{student?.class_name ? ` · ${student.class_name}` : ''}{student?.section ? ` · ${student.section}` : ''}</p></div></div><div className="student-stat panel"><span>Attendance records</span><strong>{attendance.length}</strong><small>Real records only</small></div></section><section className="panel student-attendance"><div className="panel-heading"><div><h2>Attendance history</h2><p>Your latest attendance records.</p></div><CalendarDays size={19} /></div>{attendance.length === 0 ? <div className="student-empty"><ClipboardList size={26} /><strong>No attendance records available</strong><span>Your attendance will appear here when it is recorded.</span></div> : <div className="attendance-list">{attendance.map((record) => <div className="attendance-row" key={record.id}><div className="attendance-date"><strong>{new Date(record.marked_at).toLocaleDateString()}</strong><span>{new Date(record.marked_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span></div><span className={`attendance-badge ${record.status}`}>{record.status}</span><span className="attendance-method">{record.verification_method ?? 'Not specified'}</span></div>)}</div>}</section></>}</div></main>;
+  const trendData = Object.values(
+    attendance.reduce<Record<string, { date: string; attended: number; total: number }>>((days, record) => {
+      const date = record.marked_at.slice(0, 10);
+      const day = days[date] ?? { date, attended: 0, total: 0 };
+      day.total += 1;
+      if (record.status === 'present' || record.status === 'late') day.attended += 1;
+      days[date] = day;
+      return days;
+    }, {})
+  )
+    .sort((left, right) => left.date.localeCompare(right.date))
+    .map((day) => ({
+      date: new Date(`${day.date}T00:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }),
+      attendance: Math.round((day.attended / day.total) * 100),
+    }));
+
+  return (
+    <main className="student-page">
+      <header className="student-topbar">
+        <div className="auth-brand"><img src="/SmartAttend_AI_Logo.png" alt="SmartAttend AI" /><div><strong>SmartAttend AI</strong><span>Student portal</span></div></div>
+        <div className="student-account"><span>{user.email}</span><button className="secondary-button" onClick={onSignOut}><LogOut size={15} /> Sign out</button></div>
+      </header>
+      <div className="student-content">
+        <div className="student-heading">
+          <div><p className="eyebrow">Student portal</p><h1>Your attendance</h1><p>View your attendance history and trends. Only administrators can change attendance records.</p></div>
+          <div className="student-shield"><CheckCircle2 size={19} /> Read-only view</div>
+        </div>
+        {loading ? <div className="student-empty panel"><span>Loading your attendance…</span></div> : error ? <div className="student-empty panel"><WifiOff size={26} /><strong>{error}</strong></div> : (
+          <>
+            <section className="student-summary">
+              <div className="student-profile panel">
+                <div className="student-profile-icon"><CircleUserRound size={22} /></div>
+                <div>
+                  <span className="eyebrow">Student profile</span>
+                  <h2>{student ? `${student.first_name} ${student.last_name}` : 'Profile unavailable'}</h2>
+                  <p>{student?.student_id ?? '—'}{student?.branch ? ` · ${student.branch}` : ''}{student?.class_name ? ` · ${student.class_name}` : ''}</p>
+                  {student?.phone && <p>{student.phone}</p>}
+                </div>
+              </div>
+              <div className="student-stat panel"><span>Attendance records</span><strong>{attendance.length}</strong><small>Real records only</small></div>
+            </section>
+            <section className="panel student-trend">
+              <div className="panel-heading"><div><h2>Attendance trend</h2><p>Daily attendance rate from your records.</p></div><Activity size={19} /></div>
+              {trendData.length === 0 ? <div className="student-empty"><BarChart3 size={26} /><strong>No trend data yet</strong><span>Your chart will appear after attendance is recorded.</span></div> : (
+                <AttendanceTrendChart data={trendData} />
+              )}
+            </section>
+            <section className="panel student-attendance">
+              <div className="panel-heading"><div><h2>Attendance history</h2><p>Your latest attendance records.</p></div><CalendarDays size={19} /></div>
+              {attendance.length === 0 ? <div className="student-empty"><ClipboardList size={26} /><strong>No attendance records available</strong><span>Your attendance will appear here when it is recorded.</span></div> : (
+                <div className="attendance-list">{attendance.map((record) => (
+                  <div className="attendance-row" key={record.id}>
+                    <div className="attendance-date"><strong>{new Date(record.marked_at).toLocaleDateString()}</strong><span>{new Date(record.marked_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span></div>
+                    <span className={`attendance-badge ${record.status}`}>{record.status}</span>
+                    <span className="attendance-method">{record.verification_method ?? 'Not specified'}</span>
+                  </div>
+                ))}</div>
+              )}
+            </section>
+          </>
+        )}
+      </div>
+    </main>
+  );
+}
+
+function AttendanceTrendChart({ data }: { data: AttendanceTrendPoint[] }) {
+  const width = 640;
+  const height = 240;
+  const left = 44;
+  const right = 18;
+  const top = 14;
+  const bottom = 38;
+  const plotWidth = width - left - right;
+  const plotHeight = height - top - bottom;
+  const points = data.map((item, index) => ({
+    ...item,
+    x: data.length === 1 ? left + plotWidth / 2 : left + (index / (data.length - 1)) * plotWidth,
+    y: top + ((100 - item.attendance) / 100) * plotHeight,
+  }));
+  const linePoints = points.map((point) => `${point.x},${point.y}`).join(' ');
+
+  return (
+    <div className="student-chart">
+      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Daily attendance rate chart">
+        {[0, 25, 50, 75, 100].map((rate) => {
+          const y = top + ((100 - rate) / 100) * plotHeight;
+          return (
+            <g key={rate}>
+              <line x1={left} x2={width - right} y1={y} y2={y} className="chart-gridline" />
+              <text x={left - 8} y={y + 4} textAnchor="end" className="chart-axis-label">{rate}%</text>
+            </g>
+          );
+        })}
+        <polyline points={linePoints} className="chart-trend-line" />
+        {points.map((point) => (
+          <g key={`${point.date}-${point.x}`}>
+            <circle cx={point.x} cy={point.y} r="4" className="chart-trend-point">
+              <title>{`${point.date}: ${point.attendance}% attendance`}</title>
+            </circle>
+            <text x={point.x} y={height - 12} textAnchor="middle" className="chart-axis-label">{point.date}</text>
+          </g>
+        ))}
+      </svg>
+    </div>
+  );
 }
 
 function SupabaseSetup() {
@@ -280,11 +422,111 @@ function SupabaseSetup() {
   );
 }
 
+function ApprovalPendingScreen({ status, user, onSignOut }: { status: ApprovalStatus; user: User; onSignOut: () => Promise<void> }) {
+  const rejected = status === 'rejected';
+
+  return (
+    <main className="auth-page">
+      <section className="auth-card">
+        <div className="auth-brand"><img src="/SmartAttend_AI_Logo.png" alt="SmartAttend AI" /><div><strong>SmartAttend AI</strong><span>Account request</span></div></div>
+        <div className="auth-heading">
+          <p className="eyebrow">{rejected ? 'Request declined' : 'Approval pending'}</p>
+          <h1>{rejected ? 'Account not approved' : 'We’re reviewing your request'}</h1>
+          <p>{rejected ? 'The owner did not approve this account. Contact SmartAttend AI support if you think this is a mistake.' : `Your email is verified for ${user.email ?? 'this account'}. Access will be enabled after the owner approves your request.`}</p>
+        </div>
+        <button className="secondary-button auth-submit" onClick={onSignOut}><LogOut size={15} /> Sign out</button>
+      </section>
+    </main>
+  );
+}
+
+function AccountApprovals({ supabase }: { supabase: SupabaseClient }) {
+  const [requests, setRequests] = useState<AccountRequest[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+
+  useEffect(() => {
+    let mounted = true;
+    const loadRequests = async () => {
+      setLoading(true);
+      const { data, error: loadError } = await supabase
+        .from('account_requests')
+        .select('id, email, requested_role, full_name, branch, phone, created_at')
+        .eq('status', 'pending')
+        .order('created_at', { ascending: true });
+
+      if (!mounted) return;
+      if (loadError) setError(`Could not load account requests: ${loadError.message}`);
+      else setRequests((data ?? []) as AccountRequest[]);
+      setLoading(false);
+    };
+
+    loadRequests();
+    return () => { mounted = false; };
+  }, [supabase]);
+
+  const review = async (request: AccountRequest, decision: 'approved' | 'rejected') => {
+    setBusyId(request.id);
+    setError('');
+    setMessage('');
+    const { error: reviewError } = await supabase.functions.invoke('review-account-request', {
+      body: { requestId: request.id, decision },
+    });
+
+    if (reviewError) {
+      setError(`Could not ${decision === 'approved' ? 'approve' : 'reject'} this account: ${reviewError.message}`);
+    } else {
+      setRequests((current) => current.filter((item) => item.id !== request.id));
+      setMessage(`${request.email} was ${decision}.`);
+    }
+    setBusyId(null);
+  };
+
+  return (
+    <>
+      <PageHeading eyebrow="Owner controls" title="Account approvals" description="Review pending admin and student account requests. Student access remains read-only." />
+      {error && <p className="auth-feedback error">{error}</p>}
+      {message && <p className="auth-feedback">{message}</p>}
+      {loading ? <div className="student-empty panel"><span>Loading account requests…</span></div> : requests.length === 0 ? (
+        <div className="empty-page panel"><div className="large-empty-icon"><CheckCircle2 size={27} /></div><h2>No pending requests</h2><p>New account requests will appear here after email verification.</p></div>
+      ) : (
+        <div className="approval-list">
+          {requests.map((request) => (
+            <section className="panel approval-card" key={request.id}>
+              <div>
+                <p className="eyebrow">{request.requested_role} request</p>
+                <h2>{request.full_name || request.email}</h2>
+                <p>{request.email}</p>
+                {request.branch && <p>Branch: {request.branch}</p>}
+                {request.phone && <p>Phone: {request.phone}</p>}
+                <small>Submitted {new Date(request.created_at).toLocaleString()}</small>
+              </div>
+              <div className="approval-actions">
+                <button className="primary-button" disabled={busyId !== null} onClick={() => review(request, 'approved')}>
+                  <CheckCircle2 size={15} /> {busyId === request.id ? 'Saving…' : 'Approve'}
+                </button>
+                <button className="secondary-button" disabled={busyId !== null} onClick={() => review(request, 'rejected')}>
+                  <X size={15} /> Reject
+                </button>
+              </div>
+            </section>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
 function AuthScreen({ supabase, message, onMessage }: { supabase: SupabaseClient; message: string; onMessage: (value: string) => void }) {
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
   const [portalMode, setPortalMode] = useState<PortalRole>('admin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [fullName, setFullName] = useState('');
+  const [branch, setBranch] = useState('');
+  const [phone, setPhone] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -293,19 +535,85 @@ function AuthScreen({ supabase, message, onMessage }: { supabase: SupabaseClient
     setBusy(true);
     setError('');
     onMessage('');
-    const result = mode === 'signin'
-      ? await supabase.auth.signInWithPassword({ email, password })
-      : await supabase.auth.signUp({ email, password });
+    try {
+      if (mode === 'signin') {
+        const { error: signInError } = await supabase.auth.signInWithPassword({ email, password });
+        if (signInError) setError('The email, password, or account approval could not be verified.');
+        return;
+      }
 
-    if (result.error) {
-      setError(mode === 'signin' ? 'The email or password could not be verified.' : 'The account could not be created. Please check your details.');
-    } else if (mode === 'signup' && !result.data.session) {
-      onMessage('Your account was created. Check your email if confirmation is required, then sign in.');
+      const { data, error: signUpError } = await supabase.auth.signUp({
+        email,
+        password,
+        options: {
+          data: {
+            requested_role: portalMode,
+            full_name: fullName.trim(),
+            branch: branch.trim(),
+            phone: phone.trim(),
+          },
+          emailRedirectTo: window.location.origin,
+        },
+      });
+
+      if (signUpError) {
+        setError(`The account request could not be created: ${signUpError.message}`);
+        return;
+      }
+
+      if (email.toLowerCase() !== 'smartattendai1006@gmail.com' && data.user) {
+        const { error: notificationError } = await supabase.functions.invoke('notify-account-request', {
+          body: { userId: data.user.id },
+        });
+        if (notificationError) {
+          setError(`Your request was saved, but the owner could not be notified: ${notificationError.message}`);
+        }
+      }
+
+      onMessage('Check your email to verify your address. The owner must also approve your account before you can sign in.');
+    } catch (submitError) {
+      setError(submitError instanceof Error ? submitError.message : 'The request could not be completed.');
+    } finally {
+      setBusy(false);
     }
-    setBusy(false);
   };
 
-  return <main className="auth-page"><section className="auth-card"><div className="auth-brand"><img src="/SmartAttend_AI_Logo.png" alt="SmartAttend AI" /><div><strong>SmartAttend AI</strong><span>{portalMode === 'admin' ? 'Admin portal' : 'Student portal'}</span></div></div><div className="auth-heading"><p className="eyebrow">Secure access</p><h1>{mode === 'signin' ? `Sign in to the ${portalMode} portal` : 'Create your account'}</h1><p>{portalMode === 'admin' ? 'Manage attendance data and student records.' : 'View only the attendance linked to your student account.'}</p></div><div className="portal-tabs"><button className={portalMode === 'admin' ? 'selected' : ''} onClick={() => { setPortalMode('admin'); setError(''); }}>Admin</button><button className={portalMode === 'student' ? 'selected' : ''} onClick={() => { setPortalMode('student'); setError(''); }}>Student</button></div><div className="auth-tabs"><button className={mode === 'signin' ? 'selected' : ''} onClick={() => { setMode('signin'); setError(''); }}>Sign in</button><button className={mode === 'signup' ? 'selected' : ''} onClick={() => { setMode('signup'); setError(''); }}>Create account</button></div><form className="auth-form" onSubmit={submit}><label>Email address<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" required placeholder="you@example.com" /></label><label>Password<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={mode === 'signin' ? 'current-password' : 'new-password'} minLength={6} required placeholder="At least 6 characters" /></label>{mode === 'signup' && portalMode === 'student' && <p className="auth-hint">Use the same email address your school registered for you.</p>}{(error || message) && <p className={`auth-feedback ${error ? 'error' : ''}`}>{error || message}</p>}<button className="primary-button auth-submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'signin' ? 'Sign in' : 'Create account'} <ArrowRight size={16} /></button></form><p className="auth-footnote">Student accounts can view attendance only. Admin access is protected separately.</p></section></main>;
+  return (
+    <main className="auth-page">
+      <section className="auth-card">
+        <div className="auth-brand"><img src="/SmartAttend_AI_Logo.png" alt="SmartAttend AI" /><div><strong>SmartAttend AI</strong><span>{portalMode === 'admin' ? 'Admin portal' : 'Student portal'}</span></div></div>
+        <div className="auth-heading">
+          <p className="eyebrow">Secure access</p>
+          <h1>{mode === 'signin' ? `Sign in to the ${portalMode} portal` : 'Request an account'}</h1>
+          <p>{portalMode === 'admin' ? 'Admin access requires owner approval.' : 'Student accounts are read-only and require owner approval.'}</p>
+        </div>
+        <div className="portal-tabs">
+          <button type="button" className={portalMode === 'admin' ? 'selected' : ''} onClick={() => { setPortalMode('admin'); setError(''); }}>Admin</button>
+          <button type="button" className={portalMode === 'student' ? 'selected' : ''} onClick={() => { setPortalMode('student'); setError(''); }}>Student</button>
+        </div>
+        <div className="auth-tabs">
+          <button type="button" className={mode === 'signin' ? 'selected' : ''} onClick={() => { setMode('signin'); setError(''); onMessage(''); }}>Sign in</button>
+          <button type="button" className={mode === 'signup' ? 'selected' : ''} onClick={() => { setMode('signup'); setError(''); onMessage(''); }}>Create account</button>
+        </div>
+        <form className="auth-form" onSubmit={submit}>
+          <label>Email address<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" required placeholder="you@example.com" /></label>
+          <label>Password<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={mode === 'signin' ? 'current-password' : 'new-password'} minLength={6} required placeholder="At least 6 characters" /></label>
+          {mode === 'signup' && <>
+            <label>Full name<input type="text" value={fullName} onChange={(event) => setFullName(event.target.value)} autoComplete="name" required={portalMode === 'student'} placeholder="Your full name" /></label>
+            {portalMode === 'student' && <>
+              <label>Branch<input type="text" value={branch} onChange={(event) => setBranch(event.target.value)} required placeholder="Your branch" /></label>
+              <label>Phone number<input type="tel" value={phone} onChange={(event) => setPhone(event.target.value)} autoComplete="tel" required placeholder="Your phone number" /></label>
+            </>}
+            <p className="auth-hint">You must verify your email and wait for owner approval before accessing the portal.</p>
+          </>}
+          {error && <p className="auth-feedback error">{error}</p>}
+          {message && <p className="auth-feedback">{message}</p>}
+          <button className="primary-button auth-submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'signin' ? 'Sign in' : 'Submit account request'} <ArrowRight size={16} /></button>
+        </form>
+        <p className="auth-footnote">Students can view attendance history and trends only. Attendance records can only be changed by an approved admin.</p>
+      </section>
+    </main>
+  );
 }
 
 function PageHeading({ eyebrow, title, description, action }: { eyebrow: string; title: string; description: string; action?: ReactNode }) {
@@ -363,7 +671,7 @@ function EmptyChart() {
   return <div className="empty-chart"><div className="chart-line"><span /><span /><span /></div><BarChart3 size={26} /><strong>Connect your backend to see trends</strong><span>Charts use attendance data returned by your server.</span></div>;
 }
 
-function EmptyPage({ page, onNavigate }: { page: Exclude<Page, 'dashboard' | 'kiosk' | 'settings'>; onNavigate: (page: Page) => void }) {
+function EmptyPage({ page, onNavigate }: { page: Exclude<Page, 'dashboard' | 'kiosk' | 'settings' | 'approvals'>; onNavigate: (page: Page) => void }) {
   const content = emptyMessages[page];
   const Icon = content.icon;
   return <><PageHeading eyebrow="Workspace" title={content.title} description={content.description} />
