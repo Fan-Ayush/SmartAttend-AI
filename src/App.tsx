@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import type { User } from '@supabase/supabase-js';
+import type { SupabaseClient, User } from '@supabase/supabase-js';
 import {
   Activity,
   ArrowRight,
@@ -81,6 +81,12 @@ function App() {
   const [portalRole, setPortalRole] = useState<PortalRole | null>(null);
 
   useEffect(() => {
+    const client = supabase;
+    if (!client) {
+      setAuthLoading(false);
+      return;
+    }
+
     let mounted = true;
 
     const resolveSession = async (sessionUser: User | null) => {
@@ -93,7 +99,7 @@ function App() {
         return;
       }
 
-      const { data: profile, error } = await supabase
+      const { data: profile, error } = await client
         .from('profiles')
         .select('role')
         .eq('id', sessionUser.id)
@@ -101,7 +107,7 @@ function App() {
 
       if (!mounted) return;
       if (error || (profile?.role !== 'admin' && profile?.role !== 'student')) {
-        await supabase.auth.signOut();
+        await client.auth.signOut();
         setUser(null);
         setPortalRole(null);
         setAuthMessage('This account could not be matched to a SmartAttend AI portal.');
@@ -112,8 +118,8 @@ function App() {
       setAuthLoading(false);
     };
 
-    supabase.auth.getSession().then(({ data }) => resolveSession(data.session?.user ?? null));
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+    client.auth.getSession().then(({ data }) => resolveSession(data.session?.user ?? null));
+    const { data: listener } = client.auth.onAuthStateChange((_event, session) => {
       (async () => resolveSession(session?.user ?? null))();
     });
 
@@ -129,14 +135,16 @@ function App() {
   };
 
   const signOut = async () => {
+    if (!supabase) return;
     await supabase.auth.signOut();
     setUser(null);
     setPortalRole(null);
   };
 
+  if (!supabase) return <SupabaseSetup />;
   if (authLoading) return <div className="auth-loading"><img src="/SmartAttend_AI_Logo.png" alt="SmartAttend AI" /><span>Checking your session…</span></div>;
-  if (!user) return <AuthScreen message={authMessage} onMessage={setAuthMessage} />;
-  if (portalRole === 'student') return <StudentPortal user={user} onSignOut={signOut} />;
+  if (!user) return <AuthScreen supabase={supabase} message={authMessage} onMessage={setAuthMessage} />;
+  if (portalRole === 'student') return <StudentPortal supabase={supabase} user={user} onSignOut={signOut} />;
 
   return (
     <div className="app-shell">
@@ -206,7 +214,7 @@ function App() {
   );
 }
 
-function StudentPortal({ user, onSignOut }: { user: User; onSignOut: () => Promise<void> }) {
+function StudentPortal({ supabase, user, onSignOut }: { supabase: SupabaseClient; user: User; onSignOut: () => Promise<void> }) {
   const [student, setStudent] = useState<StudentRecord | null>(null);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -243,12 +251,36 @@ function StudentPortal({ user, onSignOut }: { user: User; onSignOut: () => Promi
     };
     loadAttendance();
     return () => { mounted = false; };
-  }, [user.id]);
+  }, [supabase, user.id]);
 
   return <main className="student-page"><header className="student-topbar"><div className="auth-brand"><img src="/SmartAttend_AI_Logo.png" alt="SmartAttend AI" /><div><strong>SmartAttend AI</strong><span>Student portal</span></div></div><div className="student-account"><span>{user.email}</span><button className="secondary-button" onClick={onSignOut}><LogOut size={15} /> Sign out</button></div></header><div className="student-content"><div className="student-heading"><div><p className="eyebrow">Student portal</p><h1>Your attendance</h1><p>Only attendance connected to your student account is shown here.</p></div><div className="student-shield"><CheckCircle2 size={19} /> Private view</div></div>{loading ? <div className="student-empty panel"><span>Loading your attendance…</span></div> : error ? <div className="student-empty panel"><WifiOff size={26} /><strong>{error}</strong></div> : <><section className="student-summary"><div className="student-profile panel"><div className="student-profile-icon"><CircleUserRound size={22} /></div><div><span className="eyebrow">Student profile</span><h2>{student ? `${student.first_name} ${student.last_name}` : 'Profile unavailable'}</h2><p>{student?.student_id ?? '—'}{student?.class_name ? ` · ${student.class_name}` : ''}{student?.section ? ` · ${student.section}` : ''}</p></div></div><div className="student-stat panel"><span>Attendance records</span><strong>{attendance.length}</strong><small>Real records only</small></div></section><section className="panel student-attendance"><div className="panel-heading"><div><h2>Attendance history</h2><p>Your latest attendance records.</p></div><CalendarDays size={19} /></div>{attendance.length === 0 ? <div className="student-empty"><ClipboardList size={26} /><strong>No attendance records available</strong><span>Your attendance will appear here when it is recorded.</span></div> : <div className="attendance-list">{attendance.map((record) => <div className="attendance-row" key={record.id}><div className="attendance-date"><strong>{new Date(record.marked_at).toLocaleDateString()}</strong><span>{new Date(record.marked_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span></div><span className={`attendance-badge ${record.status}`}>{record.status}</span><span className="attendance-method">{record.verification_method ?? 'Not specified'}</span></div>)}</div>}</section></>}</div></main>;
 }
 
-function AuthScreen({ message, onMessage }: { message: string; onMessage: (value: string) => void }) {
+function SupabaseSetup() {
+  return (
+    <main className="auth-page">
+      <section className="auth-card">
+        <div className="auth-brand">
+          <img src="/SmartAttend_AI_Logo.png" alt="SmartAttend AI" />
+          <div><strong>SmartAttend AI</strong><span>Local development setup</span></div>
+        </div>
+        <div className="auth-heading">
+          <p className="eyebrow">Setup required</p>
+          <h1>Connect Supabase</h1>
+          <p>The app is running, but authentication needs your Supabase project settings.</p>
+        </div>
+        <ol className="setup-steps">
+          <li>Copy <code>.env.example</code> to <code>.env</code> in the project root.</li>
+          <li>Fill in the Supabase project URL and anon key from Project Settings → API.</li>
+          <li>Restart the development server so Vite loads the new settings.</li>
+        </ol>
+        <p className="auth-feedback">In VS Code, run <code>npm run dev</code> in the project terminal, then open the local URL it prints.</p>
+      </section>
+    </main>
+  );
+}
+
+function AuthScreen({ supabase, message, onMessage }: { supabase: SupabaseClient; message: string; onMessage: (value: string) => void }) {
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
   const [portalMode, setPortalMode] = useState<PortalRole>('admin');
   const [email, setEmail] = useState('');
