@@ -392,25 +392,44 @@ function Kiosk() {
   const startCamera = async () => {
     setCameraState('starting');
     setErrorMessage('');
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraState('error');
+      setErrorMessage('Camera access requires a supported browser and localhost or HTTPS.');
+      return;
+    }
+
+    let stream: MediaStream | null = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
-      if (!videoRef.current) return;
-      videoRef.current.srcObject = stream;
-      await videoRef.current.play();
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+      const video = videoRef.current;
+      if (!video) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+
+      video.srcObject = stream;
+      await video.play();
       setCameraState('ready');
     } catch (error) {
+      stream?.getTracks().forEach((track) => track.stop());
+      if (videoRef.current?.srcObject === stream) videoRef.current.srcObject = null;
       setCameraState('error');
       if (error instanceof DOMException && error.name === 'NotAllowedError') setErrorMessage('Camera permission was denied. Allow access in your browser to use the kiosk.');
       else if (error instanceof DOMException && error.name === 'NotFoundError') setErrorMessage('No camera was found on this device.');
+      else if (error instanceof DOMException && error.name === 'NotReadableError') setErrorMessage('The camera is already in use by another application.');
       else setErrorMessage('The camera could not be started. It may be in use by another application.');
     }
   };
 
-  useEffect(() => stopCamera, []);
+  useEffect(() => () => {
+    const stream = videoRef.current?.srcObject as MediaStream | null;
+    stream?.getTracks().forEach((track) => track.stop());
+    if (videoRef.current) videoRef.current.srcObject = null;
+  }, []);
 
   return <><PageHeading eyebrow="Attendance kiosk" title="Mark attendance" description="Use the connected camera for a genuine verification flow. No recognition or attendance is simulated here." />
     <div className="kiosk-layout"><section className="panel camera-panel"><div className="camera-header"><div><h2>Camera</h2><p>{cameraState === 'ready' ? 'Camera ready' : 'Camera is off'}</p></div><span className={`camera-status ${cameraState}`}><span />{cameraState === 'ready' ? 'Ready' : cameraState === 'starting' ? 'Starting' : cameraState === 'error' ? 'Unavailable' : 'Not started'}</span></div>
-      <div className={`video-frame ${cameraState === 'ready' ? 'has-video' : ''}`}>{cameraState === 'ready' ? <video ref={videoRef} autoPlay playsInline muted /> : <div className="camera-placeholder"><Camera size={34} /><strong>{cameraState === 'starting' ? 'Starting camera…' : 'Camera preview'}</strong><span>Start the camera to show your live preview.</span></div>}{cameraState === 'error' && <div className="camera-error"><X size={16} />{errorMessage}</div>}</div>
+      <div className={`video-frame ${cameraState === 'ready' ? 'has-video' : ''}`}><video ref={videoRef} className={cameraState === 'ready' ? 'camera-live' : 'camera-hidden'} autoPlay playsInline muted />{cameraState !== 'ready' && <div className="camera-placeholder"><Camera size={34} /><strong>{cameraState === 'starting' ? 'Starting camera…' : 'Camera preview'}</strong><span>Start the camera to show your live preview.</span></div>}{cameraState === 'error' && <div className="camera-error"><X size={16} />{errorMessage}</div>}</div>
       <div className="camera-controls">{cameraState === 'ready' ? <button className="secondary-button" onClick={stopCamera}><Square size={15} /> Stop camera</button> : <button className="primary-button" onClick={startCamera} disabled={cameraState === 'starting'}><Play size={15} /> {cameraState === 'starting' ? 'Starting…' : 'Start camera'}</button>}<span className="camera-note">Camera access requires localhost or HTTPS.</span></div>
     </section>
       <section className="panel kiosk-status-panel"><div className="panel-heading"><div><h2>Verification</h2><p>Recognition status</p></div><CheckCircle2 size={19} /></div><div className="verification-state"><div className="verification-ring"><Search size={24} /></div><strong>Waiting for student</strong><span>A real recognition response from the local AI backend will appear here.</span></div><div className="verification-divider" /><div className="not-available"><WifiOff size={16} /><span>Attendance marking is unavailable until the backend is connected.</span></div></section></div>

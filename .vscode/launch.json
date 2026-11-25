@@ -3,7 +3,7 @@
   "configurations": [
     {
       "name": "SmartAttend AI (Vite)",
-      "type": "msedge",
+      "type": "pwa-msedge",
       "request": "launch",
       "url": "http://127.0.0.1:5173",
       "webRoot": "${workspaceFolder}",
