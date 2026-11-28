@@ -97,6 +97,7 @@ function App() {
   const [authLoading, setAuthLoading] = useState(true);
   const [authMessage, setAuthMessage] = useState('');
   const [resetEmail, setResetEmail] = useState<string | null>(null);
+  const [lastNotified, setLastNotified] = useState<boolean | null>(null);
 
   const refreshSession = () => {
     const current = getCurrentUser();
@@ -124,9 +125,9 @@ function App() {
 
   if (authLoading) return <div className="auth-loading"><img src="/SmartAttend_AI_Logo.png" alt="SmartAttend AI" /><span>Checking your session…</span></div>;
   if (resetEmail !== null) return <ResetPasswordScreen email={resetEmail} onDone={() => setResetEmail(null)} />;
-  if (!account) return <AuthScreen message={authMessage} onMessage={setAuthMessage} onForgotPassword={setResetEmail} onSignedIn={refreshSession} />;
+  if (!account) return <AuthScreen message={authMessage} onMessage={setAuthMessage} onForgotPassword={setResetEmail} onSignedIn={(notified) => { setLastNotified(notified); refreshSession(); }} />;
   if (account.approval_status !== 'approved') {
-    return <ApprovalPendingScreen account={account} onSignOut={handleSignOut} />;
+    return <ApprovalPendingScreen account={account} notified={lastNotified} onSignOut={handleSignOut} />;
   }
   if (account.role === 'student') {
     return <StudentPortal user={{ id: account.user_id, email: account.email }} onSignOut={handleSignOut} />;
@@ -321,7 +322,7 @@ function AttendanceTrendChart({ data }: { data: AttendanceTrendPoint[] }) {
   );
 }
 
-function ApprovalPendingScreen({ account, onSignOut }: { account: LocalAccount; onSignOut: () => void }) {
+function ApprovalPendingScreen({ account, notified, onSignOut }: { account: LocalAccount; notified: boolean | null; onSignOut: () => void }) {
   const rejected = account.approval_status === 'rejected';
 
   return (
@@ -333,6 +334,15 @@ function ApprovalPendingScreen({ account, onSignOut }: { account: LocalAccount; 
           <h1>{rejected ? 'Account not approved' : 'We’re reviewing your request'}</h1>
           <p>{rejected ? 'The owner did not approve this account. Contact SmartAttend AI support if you think this is a mistake.' : `Your account for ${account.email} is saved on this computer. Access will be enabled after the owner approves your request.`}</p>
         </div>
+        {!rejected && (
+          <div className={`auth-feedback ${notified === false ? 'error' : ''}`}>
+            {notified
+              ? 'An approval email with your details was sent to the owner. You’ll get access once they approve.'
+              : notified === false
+                ? '⚠️ The approval email could not be sent because the local email relay is not running. Your account was still saved — start the email relay (npm run relay) so the owner gets notified.'
+                : 'Waiting for the owner to approve your account.'}
+          </div>
+        )}
         <button className="secondary-button auth-submit" onClick={onSignOut}><LogOut size={15} /> Sign out</button>
       </section>
     </main>
@@ -395,7 +405,7 @@ function AuthScreen({ message, onMessage, onForgotPassword, onSignedIn }: {
   message: string;
   onMessage: (value: string) => void;
   onForgotPassword: (email: string) => void;
-  onSignedIn: () => void;
+  onSignedIn: (notified: boolean) => void;
 }) {
   const workbook = useWorkbookState();
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
@@ -421,11 +431,11 @@ function AuthScreen({ message, onMessage, onForgotPassword, onSignedIn }: {
           setError(signInError);
           return;
         }
-        onSignedIn();
+        onSignedIn(true);
         return;
       }
 
-      const { error: signUpError } = await signUp({
+      const { error: signUpError, notified } = await signUp({
         email,
         password,
         requestedRole: portalMode,
@@ -437,7 +447,7 @@ function AuthScreen({ message, onMessage, onForgotPassword, onSignedIn }: {
         setError(signUpError);
         return;
       }
-      onSignedIn();
+      onSignedIn(notified);
     } catch (submitError) {
       setError(submitError instanceof Error ? submitError.message : 'The request could not be completed.');
     } finally {

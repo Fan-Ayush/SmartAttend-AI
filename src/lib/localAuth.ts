@@ -408,10 +408,10 @@ function setSession(account: LocalAccount | null) {
 
 // Sends an approval-request email to the owner via the local email relay.
 // Runs only when an account is created (signUp), never on sign-in.
-// Fails silently if the relay is not running.
-async function notifyOwner(account: LocalAccount) {
+// Returns true if the relay accepted the request, false otherwise.
+async function notifyOwner(account: LocalAccount): Promise<boolean> {
   try {
-    await fetch(RELAY_URL, {
+    const response = await fetch(RELAY_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -424,8 +424,9 @@ async function notifyOwner(account: LocalAccount) {
         appUrl: typeof window !== 'undefined' ? window.location.origin : '',
       }),
     });
+    return response.ok;
   } catch {
-    // Relay not running or unreachable — account is still saved locally.
+    return false;
   }
 }
 
@@ -433,7 +434,7 @@ export async function signUp(input: SignUpInput) {
   const email = normalizeEmail(input.email);
   const accounts = readAccounts();
   if (findAccount(accounts, email)) {
-    return { user: null as LocalUser | null, error: 'An account with this email already exists. Try signing in instead.' };
+    return { user: null as LocalUser | null, error: 'An account with this email already exists. Try signing in instead.', notified: false };
   }
 
   const isOwner = email === OWNER_EMAIL;
@@ -449,8 +450,13 @@ export async function signUp(input: SignUpInput) {
   accounts.push(account);
   writeAccounts(accounts);
   setSession(account);
-  if (!isOwner) void notifyOwner(account);
-  return { user: toLocalUser(account), error: null as string | null };
+
+  let notified = false;
+  if (!isOwner) {
+    notified = await notifyOwner(account);
+  }
+
+  return { user: toLocalUser(account), error: null as string | null, notified };
 }
 
 export async function signIn(email: string, password: string) {
