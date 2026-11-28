@@ -94,6 +94,7 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1
 .settings-card code { display: inline-block; padding: 7px 8px; background: #f8fafc; color: #475569; border-radius: 5px; }
 .status-pill { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; padding: 5px 8px; border-radius: 99px; font-size: 10px; white-space: nowrap; }
 .status-pill.offline { color: #b45309; background: #fffbeb; }
+.status-pill.online { color: #047857; background: #ecfdf5; }
 .status-pill span, .camera-status span { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .settings-note { display: flex; align-items: center; gap: 6px; color: #0f9f90; font-size: 11px; }
 .kiosk-layout { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(300px, .75fr); gap: 22px; }
@@ -130,9 +131,19 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1
 .auth-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-bottom: 20px; padding: 4px; background: #f1f5f9; border-radius: 7px; }
 .auth-tabs button { border: 0; background: transparent; color: #64748b; cursor: pointer; padding: 9px; border-radius: 5px; font-size: 12px; }.auth-tabs button.selected { background: #fff; color: #172033; box-shadow: 0 1px 4px rgb(7 19 41 / 8%); font-weight: 600; }
 .auth-form { display: grid; gap: 15px; }.auth-form label { display: grid; gap: 7px; color: #334155; font-size: 12px; font-weight: 600; }.auth-form input { width: 100%; border: 1px solid #dbe3ef; outline: none; background: #fff; color: #172033; border-radius: 7px; padding: 11px 12px; font-size: 13px; transition: border-color .2s, box-shadow .2s; }.auth-form input:focus { border-color: #60a5fa; box-shadow: 0 0 0 3px rgb(37 99 235 / 10%); }.auth-form input::placeholder { color: #a8b5c6; }
+.password-field { position: relative; display: flex; }
+.password-field input { padding-right: 42px; }
+.password-toggle { position: absolute; top: 50%; right: 6px; transform: translateY(-50%); display: grid; place-items: center; width: 32px; height: 32px; border: 0; background: transparent; color: #64748b; cursor: pointer; border-radius: 6px; }
+.password-toggle:hover { background: #f1f5f9; color: #1e40af; }
 .auth-feedback { margin: -2px 0 0; padding: 10px; border: 1px solid #bfdbfe; background: #eff6ff; color: #1e40af; border-radius: 6px; font-size: 11px; line-height: 1.45; }.auth-feedback.error { border-color: #fecaca; background: #fef2f2; color: #b91c1c; }.auth-submit { width: 100%; margin-top: 3px; padding-top: 11px; padding-bottom: 11px; }.auth-footnote { margin: 22px 0 0; color: #94a3b8; font-size: 10px; line-height: 1.5; text-align: center; }
-.setup-steps { display: grid; gap: 12px; margin: 0 0 20px; padding-left: 20px; color: #475569; font-size: 12px; line-height: 1.55; }
-.setup-steps code { padding: 2px 4px; background: #f1f5f9; border-radius: 3px; color: #334155; }
+.auth-forgot { justify-self: center; border: 0; background: transparent; color: #2563eb; cursor: pointer; padding: 2px; font-size: 11px; font-weight: 600; }.auth-forgot:hover { text-decoration: underline; }.auth-forgot:disabled { color: #94a3b8; cursor: default; text-decoration: none; }
+.auth-workbook { display: grid; gap: 8px; margin-bottom: 18px; padding: 13px; border: 1px solid #dbeafe; background: #f8fbff; border-radius: 8px; }
+.auth-workbook-head { display: flex; align-items: center; gap: 7px; color: #1e40af; font-size: 12px; }
+.auth-workbook p { margin: 0; color: #64748b; font-size: 11px; line-height: 1.45; }
+.auth-workbook .secondary-button { justify-self: start; }
+.workbook-status { display: block; margin-top: 9px; font-size: 11px; line-height: 1.45; color: #64748b; }
+.workbook-status.online { color: #047857; }
+.workbook-status.offline { color: #b45309; }
 .account-email { max-width: 200px; overflow: hidden; color: #64748b; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 720px) { .account-email { display: none; } }
 .portal-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-bottom: 10px; padding: 4px; background: #eaf2ff; border-radius: 7px; }.portal-tabs button { border: 0; background: transparent; color: #4d6eab; cursor: pointer; padding: 8px; border-radius: 5px; font-size: 12px; }.portal-tabs button.selected { background: #2563eb; color: white; font-weight: 600; }.auth-hint { margin: -3px 0 0; color: #64748b; font-size: 11px; line-height: 1.4; }

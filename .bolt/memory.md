@@ -26,22 +26,21 @@
 
 ## Decisions, constraints & rationale
 
-- Implemented auth + DB via Supabase (email/password) as the immediate "small database" solution.
-- Protected DB foundation:
-  - Tables: admin profiles, students, attendance records.
-  - Admin-owned records via ownership fields.
-  - Row-level security (RLS): admins only access their own data; students only access their own attendance rows.
-  - Anonymous access removed; ownership fields cannot be forged by client.
+- Implemented auth fully locally (no third-party server): accounts live in browser local storage and are mirrored to an Excel workbook on the user's PC.
+- Local auth foundation:
+  - Accounts: email, full name, role, approval status, branch, phone, PBKDF2 password hash + salt, timestamps.
+  - Passwords hashed locally with the Web Crypto API (PBKDF2, SHA-256, 100k iterations); never stored in plain text.
+  - Excel workbook ("Accounts" sheet) acts as the persistent database, written via the File System Access API; the file handle is remembered in IndexedDB.
 - Student auth model: students sign in/create account with the email registered by the school; account auto-linked to matching student record by email.
 - Prerequisite: students must first be registered (with email) by an admin before they can create a student account.
-- Students cannot access admin panels, other students, or attendance management; enforced at database level.
+- Students cannot access admin panels, other students, or attendance management; enforced in the local backend.
 - Zero-fake-data enforced: no seed/demo rows; first admin and student accounts created from the login screen.
 - Production build must pass before considering work complete.
 
 ## Open questions & assumptions
 
-- Backend mismatch: project summary specifies a local FastAPI backend, but current implementation uses Supabase for auth/DB. Reconcile whether Supabase is temporary/stand-in or whether FastAPI will replace it for data + auth.
+- Backend: auth is now local (browser storage + Excel workbook). A separate local backend (FastAPI at localhost:8000) is still planned for attendance/recognition data.
 - Webcam kiosk capture + attendance recognition flow not yet built.
-- Multi-admin scoping: current RLS isolates per-admin data; need to confirm whether students/attendance should ever be shared across admins.
+- Multi-admin scoping: local accounts are owner-approved; need to confirm whether students/attendance should ever be shared across admins.
 - Assumed email/password is the intended auth method for both admins and students (no SSO/OAuth added).
 - Student email linking assumes email values are unique per student record; duplicate-email edge cases not yet handled.

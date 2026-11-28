@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import type { SupabaseClient, User } from '@supabase/supabase-js';
 import {
   Activity,
   ArrowRight,
@@ -12,6 +11,9 @@ import {
   CircleUserRound,
   ClipboardList,
   CalendarDays,
+  Eye,
+  EyeOff,
+  FileSpreadsheet,
   FileText,
   LayoutDashboard,
   LogOut,
@@ -24,41 +26,33 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { supabase } from './lib/supabase';
+import {
+  OWNER_EMAIL,
+  connectWorkbook,
+  getAccount,
+  getCurrentUser,
+  getStudentForUser,
+  getWorkbookState,
+  listAttendanceForStudent,
+  listPendingRequests,
+  resetPassword,
+  restoreWorkbook,
+  reviewRequest,
+  signIn,
+  signOut,
+  signUp,
+  subscribeWorkbook,
+  type AccountRequest,
+  type AttendanceRecord,
+  type LocalAccount,
+  type LocalUser,
+  type PortalRole,
+  type StudentRecord,
+  type WorkbookState,
+} from './lib/localAuth';
 import './App.css';
 
 type Page = 'dashboard' | 'students' | 'kiosk' | 'records' | 'classes' | 'analytics' | 'reports' | 'settings' | 'approvals';
-type PortalRole = 'admin' | 'student';
-type ApprovalStatus = 'pending' | 'approved' | 'rejected';
-
-type StudentRecord = {
-  id: string;
-  student_id: string;
-  first_name: string;
-  last_name: string;
-  email: string | null;
-  class_name: string | null;
-  section: string | null;
-  branch: string | null;
-  phone: string | null;
-};
-
-type AttendanceRecord = {
-  id: string;
-  status: 'present' | 'absent' | 'late' | 'excused';
-  marked_at: string;
-  verification_method: string | null;
-};
-
-type AccountRequest = {
-  id: string;
-  email: string;
-  requested_role: PortalRole;
-  full_name: string | null;
-  branch: string | null;
-  phone: string | null;
-  created_at: string;
-};
 
 type AttendanceTrendPoint = {
   date: string;
@@ -90,71 +84,30 @@ const emptyMessages: Record<Exclude<Page, 'dashboard' | 'kiosk' | 'settings' | '
   reports: { title: 'No reports available yet', description: 'Reports will be available when real attendance data is connected.', icon: FileText },
 };
 
+function useWorkbookState() {
+  const [state, setState] = useState<WorkbookState>(() => getWorkbookState());
+  useEffect(() => subscribeWorkbook(setState), []);
+  return state;
+}
+
 function App() {
   const [activePage, setActivePage] = useState<Page>('dashboard');
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const [user, setUser] = useState<User | null>(null);
+  const [account, setAccount] = useState<LocalAccount | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [authMessage, setAuthMessage] = useState('');
-  const [portalRole, setPortalRole] = useState<PortalRole | null>(null);
-  const [approvalStatus, setApprovalStatus] = useState<ApprovalStatus | null>(null);
+  const [resetEmail, setResetEmail] = useState<string | null>(null);
+
+  const refreshSession = () => {
+    const current = getCurrentUser();
+    setAccount(current ? getAccount(current.id) : null);
+  };
 
   useEffect(() => {
-    const client = supabase;
-    if (!client) {
-      setAuthLoading(false);
-      return;
-    }
-
-    let mounted = true;
-
-    const resolveSession = async (sessionUser: User | null) => {
-      if (!sessionUser) {
-        if (mounted) {
-          setUser(null);
-          setPortalRole(null);
-          setApprovalStatus(null);
-          setAuthLoading(false);
-        }
-        return;
-      }
-
-      const { data: profile, error } = await client
-        .from('profiles')
-        .select('role, approval_status')
-        .eq('id', sessionUser.id)
-        .maybeSingle();
-
-      if (!mounted) return;
-      if (
-        error ||
-        (profile?.role !== 'admin' && profile?.role !== 'student') ||
-        (profile.approval_status !== 'pending' &&
-          profile.approval_status !== 'approved' &&
-          profile.approval_status !== 'rejected')
-      ) {
-        await client.auth.signOut();
-        setUser(null);
-        setPortalRole(null);
-        setApprovalStatus(null);
-        setAuthMessage('This account could not be matched to a SmartAttend AI portal.');
-      } else {
-        setUser(sessionUser);
-        setPortalRole(profile.role as PortalRole);
-        setApprovalStatus(profile.approval_status as ApprovalStatus);
-      }
-      setAuthLoading(false);
-    };
-
-    client.auth.getSession().then(({ data }) => resolveSession(data.session?.user ?? null));
-    const { data: listener } = client.auth.onAuthStateChange((_event, session) => {
-      (async () => resolveSession(session?.user ?? null))();
-    });
-
-    return () => {
-      mounted = false;
-      listener.subscription.unsubscribe();
-    };
+    void restoreWorkbook();
+    const current = getCurrentUser();
+    setAccount(current ? getAccount(current.id) : null);
+    setAuthLoading(false);
   }, []);
 
   const navigate = (page: Page) => {
@@ -162,22 +115,24 @@ function App() {
     setIsSidebarOpen(false);
   };
 
-  const signOut = async () => {
-    if (!supabase) return;
-    await supabase.auth.signOut();
-    setUser(null);
-    setPortalRole(null);
-    setApprovalStatus(null);
+  const handleSignOut = () => {
+    signOut();
+    setAccount(null);
+    setAuthMessage('');
+    setActivePage('dashboard');
   };
 
-  if (!supabase) return <SupabaseSetup />;
   if (authLoading) return <div className="auth-loading"><img src="/SmartAttend_AI_Logo.png" alt="SmartAttend AI" /><span>Checking your session…</span></div>;
-  if (!user) return <AuthScreen supabase={supabase} message={authMessage} onMessage={setAuthMessage} />;
-  if (approvalStatus !== 'approved') {
-    return <ApprovalPendingScreen status={approvalStatus ?? 'pending'} user={user} onSignOut={signOut} />;
+  if (resetEmail !== null) return <ResetPasswordScreen email={resetEmail} onDone={() => setResetEmail(null)} />;
+  if (!account) return <AuthScreen message={authMessage} onMessage={setAuthMessage} onForgotPassword={setResetEmail} onSignedIn={refreshSession} />;
+  if (account.approval_status !== 'approved') {
+    return <ApprovalPendingScreen account={account} onSignOut={handleSignOut} />;
   }
-  if (portalRole === 'student') return <StudentPortal supabase={supabase} user={user} onSignOut={signOut} />;
-  const isOwner = user.email?.toLowerCase() === 'smartattendai1006@gmail.com';
+  if (account.role === 'student') {
+    return <StudentPortal user={{ id: account.user_id, email: account.email }} onSignOut={handleSignOut} />;
+  }
+
+  const isOwner = account.email.toLowerCase() === OWNER_EMAIL;
   const visibleNavItems = isOwner
     ? [...navItems, { id: 'approvals' as const, label: 'Account approvals', icon: CheckCircle2 }]
     : navItems;
@@ -213,13 +168,13 @@ function App() {
 
         <div className="sidebar-bottom">
           <div className="connection-card">
-            <div className="connection-icon"><WifiOff size={16} /></div>
+            <div className="connection-icon"><FileSpreadsheet size={16} /></div>
             <div>
-              <strong>Backend not connected</strong>
-              <span>Connect your local server to load data.</span>
+              <strong>Local accounts</strong>
+              <span>Sign-ins are stored on this computer and saved to your Excel file.</span>
             </div>
           </div>
-          <button className="logout-button" onClick={signOut}>
+          <button className="logout-button" onClick={handleSignOut}>
             <ArrowRight size={16} />
             <span>Sign out</span>
           </button>
@@ -234,7 +189,7 @@ function App() {
           <div className="breadcrumb"><span>Admin portal</span><ChevronRight size={14} /><strong>{visibleNavItems.find((item) => item.id === activePage)?.label}</strong></div>
           <div className="topbar-actions">
             <button className="help-button" aria-label="Help"><CircleHelp size={19} /></button>
-            <span className="account-email">{user.email}</span>
+            <span className="account-email">{account.email}</span>
             <div className="admin-avatar" aria-label="Account"><CircleUserRound size={17} /></div>
           </div>
         </header>
@@ -243,7 +198,7 @@ function App() {
           {activePage === 'dashboard' && <Dashboard onNavigate={navigate} />}
           {activePage === 'kiosk' && <Kiosk />}
           {activePage === 'settings' && <SettingsPage />}
-          {activePage === 'approvals' && isOwner && <AccountApprovals supabase={supabase} />}
+          {activePage === 'approvals' && isOwner && <AccountApprovals />}
           {activePage !== 'dashboard' && activePage !== 'kiosk' && activePage !== 'settings' && activePage !== 'approvals' && <EmptyPage page={activePage} onNavigate={navigate} />}
         </div>
       </main>
@@ -251,44 +206,12 @@ function App() {
   );
 }
 
-function StudentPortal({ supabase, user, onSignOut }: { supabase: SupabaseClient; user: User; onSignOut: () => Promise<void> }) {
-  const [student, setStudent] = useState<StudentRecord | null>(null);
-  const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    let mounted = true;
-    const loadAttendance = async () => {
-      const { data: studentData, error: studentError } = await supabase
-        .from('students')
-        .select('id, student_id, first_name, last_name, email, class_name, section, branch, phone')
-        .eq('auth_user_id', user.id)
-        .maybeSingle();
-
-      if (studentError || !studentData) {
-        if (mounted) {
-          setError('Your student profile is not available yet. Ask an administrator to register your email address.');
-          setLoading(false);
-        }
-        return;
-      }
-
-      const { data: attendanceData, error: attendanceError } = await supabase
-        .from('attendance_records')
-        .select('id, status, marked_at, verification_method')
-        .eq('student_id', studentData.id)
-        .order('marked_at', { ascending: false });
-
-      if (!mounted) return;
-      if (attendanceError) setError('Your attendance could not be loaded right now.');
-      setStudent(studentData as StudentRecord);
-      setAttendance((attendanceData ?? []) as AttendanceRecord[]);
-      setLoading(false);
-    };
-    loadAttendance();
-    return () => { mounted = false; };
-  }, [supabase, user.id]);
+function StudentPortal({ user, onSignOut }: { user: LocalUser; onSignOut: () => void }) {
+  const [{ student, attendance }] = useState<{ student: StudentRecord | null; attendance: AttendanceRecord[] }>(() => {
+    const record = getStudentForUser(user.id);
+    return { student: record, attendance: record ? listAttendanceForStudent(record.id) : [] };
+  });
+  const error = student ? '' : 'Your student profile is not available yet. Ask an administrator to register your email address.';
 
   const trendData = Object.values(
     attendance.reduce<Record<string, { date: string; attended: number; total: number }>>((days, record) => {
@@ -317,7 +240,7 @@ function StudentPortal({ supabase, user, onSignOut }: { supabase: SupabaseClient
           <div><p className="eyebrow">Student portal</p><h1>Your attendance</h1><p>View your attendance history and trends. Only administrators can change attendance records.</p></div>
           <div className="student-shield"><CheckCircle2 size={19} /> Read-only view</div>
         </div>
-        {loading ? <div className="student-empty panel"><span>Loading your attendance…</span></div> : error ? <div className="student-empty panel"><WifiOff size={26} /><strong>{error}</strong></div> : (
+        {error ? <div className="student-empty panel"><WifiOff size={26} /><strong>{error}</strong></div> : (
           <>
             <section className="student-summary">
               <div className="student-profile panel">
@@ -398,32 +321,8 @@ function AttendanceTrendChart({ data }: { data: AttendanceTrendPoint[] }) {
   );
 }
 
-function SupabaseSetup() {
-  return (
-    <main className="auth-page">
-      <section className="auth-card">
-        <div className="auth-brand">
-          <img src="/SmartAttend_AI_Logo.png" alt="SmartAttend AI" />
-          <div><strong>SmartAttend AI</strong><span>Local development setup</span></div>
-        </div>
-        <div className="auth-heading">
-          <p className="eyebrow">Setup required</p>
-          <h1>Connect Supabase</h1>
-          <p>The app is running, but authentication needs your Supabase project settings.</p>
-        </div>
-        <ol className="setup-steps">
-          <li>Copy <code>.env.example</code> to <code>.env</code> in the project root.</li>
-          <li>Fill in the Supabase project URL and anon key from Project Settings → API.</li>
-          <li>Restart the development server so Vite loads the new settings.</li>
-        </ol>
-        <p className="auth-feedback">In VS Code, run <code>npm run dev</code> in the project terminal, then open the local URL it prints.</p>
-      </section>
-    </main>
-  );
-}
-
-function ApprovalPendingScreen({ status, user, onSignOut }: { status: ApprovalStatus; user: User; onSignOut: () => Promise<void> }) {
-  const rejected = status === 'rejected';
+function ApprovalPendingScreen({ account, onSignOut }: { account: LocalAccount; onSignOut: () => void }) {
+  const rejected = account.approval_status === 'rejected';
 
   return (
     <main className="auth-page">
@@ -432,7 +331,7 @@ function ApprovalPendingScreen({ status, user, onSignOut }: { status: ApprovalSt
         <div className="auth-heading">
           <p className="eyebrow">{rejected ? 'Request declined' : 'Approval pending'}</p>
           <h1>{rejected ? 'Account not approved' : 'We’re reviewing your request'}</h1>
-          <p>{rejected ? 'The owner did not approve this account. Contact SmartAttend AI support if you think this is a mistake.' : `Your email is verified for ${user.email ?? 'this account'}. Access will be enabled after the owner approves your request.`}</p>
+          <p>{rejected ? 'The owner did not approve this account. Contact SmartAttend AI support if you think this is a mistake.' : `Your account for ${account.email} is saved on this computer. Access will be enabled after the owner approves your request.`}</p>
         </div>
         <button className="secondary-button auth-submit" onClick={onSignOut}><LogOut size={15} /> Sign out</button>
       </section>
@@ -440,48 +339,21 @@ function ApprovalPendingScreen({ status, user, onSignOut }: { status: ApprovalSt
   );
 }
 
-function AccountApprovals({ supabase }: { supabase: SupabaseClient }) {
-  const [requests, setRequests] = useState<AccountRequest[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [busyId, setBusyId] = useState<string | null>(null);
+function AccountApprovals() {
+  const [requests, setRequests] = useState<AccountRequest[]>(() => listPendingRequests());
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
 
-  useEffect(() => {
-    let mounted = true;
-    const loadRequests = async () => {
-      setLoading(true);
-      const { data, error: loadError } = await supabase
-        .from('account_requests')
-        .select('id, email, requested_role, full_name, branch, phone, created_at')
-        .eq('status', 'pending')
-        .order('created_at', { ascending: true });
-
-      if (!mounted) return;
-      if (loadError) setError(`Could not load account requests: ${loadError.message}`);
-      else setRequests((data ?? []) as AccountRequest[]);
-      setLoading(false);
-    };
-
-    loadRequests();
-    return () => { mounted = false; };
-  }, [supabase]);
-
-  const review = async (request: AccountRequest, decision: 'approved' | 'rejected') => {
-    setBusyId(request.id);
+  const review = (request: AccountRequest, decision: 'approved' | 'rejected') => {
     setError('');
     setMessage('');
-    const { error: reviewError } = await supabase.functions.invoke('review-account-request', {
-      body: { requestId: request.id, decision },
-    });
-
+    const { error: reviewError } = reviewRequest(request.id, decision);
     if (reviewError) {
-      setError(`Could not ${decision === 'approved' ? 'approve' : 'reject'} this account: ${reviewError.message}`);
-    } else {
-      setRequests((current) => current.filter((item) => item.id !== request.id));
-      setMessage(`${request.email} was ${decision}.`);
+      setError(`Could not ${decision === 'approved' ? 'approve' : 'reject'} this account: ${reviewError}`);
+      return;
     }
-    setBusyId(null);
+    setRequests((current) => current.filter((item) => item.id !== request.id));
+    setMessage(`${request.email} was ${decision}.`);
   };
 
   return (
@@ -489,8 +361,8 @@ function AccountApprovals({ supabase }: { supabase: SupabaseClient }) {
       <PageHeading eyebrow="Owner controls" title="Account approvals" description="Review pending admin and student account requests. Student access remains read-only." />
       {error && <p className="auth-feedback error">{error}</p>}
       {message && <p className="auth-feedback">{message}</p>}
-      {loading ? <div className="student-empty panel"><span>Loading account requests…</span></div> : requests.length === 0 ? (
-        <div className="empty-page panel"><div className="large-empty-icon"><CheckCircle2 size={27} /></div><h2>No pending requests</h2><p>New account requests will appear here after email verification.</p></div>
+      {requests.length === 0 ? (
+        <div className="empty-page panel"><div className="large-empty-icon"><CheckCircle2 size={27} /></div><h2>No pending requests</h2><p>New account requests will appear here after they are created.</p></div>
       ) : (
         <div className="approval-list">
           {requests.map((request) => (
@@ -504,10 +376,10 @@ function AccountApprovals({ supabase }: { supabase: SupabaseClient }) {
                 <small>Submitted {new Date(request.created_at).toLocaleString()}</small>
               </div>
               <div className="approval-actions">
-                <button className="primary-button" disabled={busyId !== null} onClick={() => review(request, 'approved')}>
-                  <CheckCircle2 size={15} /> {busyId === request.id ? 'Saving…' : 'Approve'}
+                <button className="primary-button" onClick={() => review(request, 'approved')}>
+                  <CheckCircle2 size={15} /> Approve
                 </button>
-                <button className="secondary-button" disabled={busyId !== null} onClick={() => review(request, 'rejected')}>
+                <button className="secondary-button" onClick={() => review(request, 'rejected')}>
                   <X size={15} /> Reject
                 </button>
               </div>
@@ -519,7 +391,13 @@ function AccountApprovals({ supabase }: { supabase: SupabaseClient }) {
   );
 }
 
-function AuthScreen({ supabase, message, onMessage }: { supabase: SupabaseClient; message: string; onMessage: (value: string) => void }) {
+function AuthScreen({ message, onMessage, onForgotPassword, onSignedIn }: {
+  message: string;
+  onMessage: (value: string) => void;
+  onForgotPassword: (email: string) => void;
+  onSignedIn: () => void;
+}) {
+  const workbook = useWorkbookState();
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
   const [portalMode, setPortalMode] = useState<PortalRole>('admin');
   const [email, setEmail] = useState('');
@@ -527,6 +405,7 @@ function AuthScreen({ supabase, message, onMessage }: { supabase: SupabaseClient
   const [fullName, setFullName] = useState('');
   const [branch, setBranch] = useState('');
   const [phone, setPhone] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -537,45 +416,44 @@ function AuthScreen({ supabase, message, onMessage }: { supabase: SupabaseClient
     onMessage('');
     try {
       if (mode === 'signin') {
-        const { error: signInError } = await supabase.auth.signInWithPassword({ email, password });
-        if (signInError) setError('The email, password, or account approval could not be verified.');
+        const { error: signInError } = await signIn(email, password);
+        if (signInError) {
+          setError(signInError);
+          return;
+        }
+        onSignedIn();
         return;
       }
 
-      const { data, error: signUpError } = await supabase.auth.signUp({
+      const { error: signUpError } = await signUp({
         email,
         password,
-        options: {
-          data: {
-            requested_role: portalMode,
-            full_name: fullName.trim(),
-            branch: branch.trim(),
-            phone: phone.trim(),
-          },
-          emailRedirectTo: window.location.origin,
-        },
+        requestedRole: portalMode,
+        fullName,
+        branch,
+        phone,
       });
-
       if (signUpError) {
-        setError(`The account request could not be created: ${signUpError.message}`);
+        setError(signUpError);
         return;
       }
-
-      if (email.toLowerCase() !== 'smartattendai1006@gmail.com' && data.user) {
-        const { error: notificationError } = await supabase.functions.invoke('notify-account-request', {
-          body: { userId: data.user.id },
-        });
-        if (notificationError) {
-          setError(`Your request was saved, but the owner could not be notified: ${notificationError.message}`);
-        }
-      }
-
-      onMessage('Check your email to verify your address. The owner must also approve your account before you can sign in.');
+      onSignedIn();
     } catch (submitError) {
       setError(submitError instanceof Error ? submitError.message : 'The request could not be completed.');
     } finally {
       setBusy(false);
     }
+  };
+
+  const requestReset = () => {
+    setError('');
+    onMessage('');
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
+      setError('Enter your email address above, then choose "Forgot password".');
+      return;
+    }
+    onForgotPassword(trimmedEmail);
   };
 
   return (
@@ -587,8 +465,17 @@ function AuthScreen({ supabase, message, onMessage }: { supabase: SupabaseClient
           <h1>{mode === 'signin' ? `Sign in to the ${portalMode} portal` : 'Request an account'}</h1>
           <p>{portalMode === 'admin' ? 'Admin access requires owner approval.' : 'Student accounts are read-only and require owner approval.'}</p>
         </div>
+
+        <div className="auth-workbook">
+          <div className="auth-workbook-head"><FileSpreadsheet size={15} /><strong>Local Excel database</strong></div>
+          <p>{workbook.message || (workbook.supported ? 'Accounts are stored on this computer. Connect an Excel file to keep them in a spreadsheet.' : 'This browser cannot save Excel files directly. Open the app in Chrome or Edge to use an Excel file.')}</p>
+          <button type="button" className="secondary-button" onClick={() => void connectWorkbook()} disabled={!workbook.supported}>
+            <FileSpreadsheet size={15} /> {workbook.connected ? `Connected: ${workbook.fileName}` : 'Connect Excel file'}
+          </button>
+        </div>
+
         <div className="portal-tabs">
-          <button type="button" className={portalMode === 'admin' ? 'selected' : ''} onClick={() => { setPortalMode('admin'); setError(''); }}>Admin</button>
+          <button type="button" className={portalMode === 'admin' ? 'selected' : ''} onClick={() => { setPortalMode('admin'); setBranch(''); setError(''); }}>Admin</button>
           <button type="button" className={portalMode === 'student' ? 'selected' : ''} onClick={() => { setPortalMode('student'); setError(''); }}>Student</button>
         </div>
         <div className="auth-tabs">
@@ -597,20 +484,71 @@ function AuthScreen({ supabase, message, onMessage }: { supabase: SupabaseClient
         </div>
         <form className="auth-form" onSubmit={submit}>
           <label>Email address<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" required placeholder="you@example.com" /></label>
-          <label>Password<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={mode === 'signin' ? 'current-password' : 'new-password'} minLength={6} required placeholder="At least 6 characters" /></label>
+          <label>Password<div className="password-field"><input type={showPassword ? 'text' : 'password'} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={mode === 'signin' ? 'current-password' : 'new-password'} minLength={6} required placeholder="At least 6 characters" /><button type="button" className="password-toggle" aria-label={showPassword ? 'Hide password' : 'Show password'} onClick={() => setShowPassword((value) => !value)}>{showPassword ? <EyeOff size={16} /> : <Eye size={16} />}</button></div></label>
           {mode === 'signup' && <>
-            <label>Full name<input type="text" value={fullName} onChange={(event) => setFullName(event.target.value)} autoComplete="name" required={portalMode === 'student'} placeholder="Your full name" /></label>
-            {portalMode === 'student' && <>
-              <label>Branch<input type="text" value={branch} onChange={(event) => setBranch(event.target.value)} required placeholder="Your branch" /></label>
-              <label>Phone number<input type="tel" value={phone} onChange={(event) => setPhone(event.target.value)} autoComplete="tel" required placeholder="Your phone number" /></label>
-            </>}
-            <p className="auth-hint">You must verify your email and wait for owner approval before accessing the portal.</p>
+            <label>Full name<input type="text" value={fullName} onChange={(event) => setFullName(event.target.value)} autoComplete="name" required placeholder="Your full name" /></label>
+            {portalMode === 'student' && <label>Branch<input type="text" value={branch} onChange={(event) => setBranch(event.target.value)} required placeholder="Your branch" /></label>}
+            <label>Phone number<input type="tel" value={phone} onChange={(event) => setPhone(event.target.value)} autoComplete="tel" required placeholder="Your phone number" /></label>
+            <p className="auth-hint">Your account is stored on this computer and needs owner approval. An approval email with these details is sent to the owner.</p>
           </>}
           {error && <p className="auth-feedback error">{error}</p>}
           {message && <p className="auth-feedback">{message}</p>}
           <button className="primary-button auth-submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'signin' ? 'Sign in' : 'Submit account request'} <ArrowRight size={16} /></button>
+          {mode === 'signin' && <button type="button" className="auth-forgot" onClick={requestReset} disabled={busy}>Forgot password?</button>}
         </form>
         <p className="auth-footnote">Students can view attendance history and trends only. Attendance records can only be changed by an approved admin.</p>
+      </section>
+    </main>
+  );
+}
+
+function ResetPasswordScreen({ email, onDone }: { email: string; onDone: () => void }) {
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [done, setDone] = useState(false);
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setError('');
+    if (password !== confirmPassword) {
+      setError('The two passwords do not match.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const { error: resetError } = await resetPassword(email, password);
+      if (resetError) {
+        setError(resetError);
+        return;
+      }
+      setDone(true);
+      window.setTimeout(onDone, 1400);
+    } catch (updateError) {
+      setError(updateError instanceof Error ? updateError.message : 'The password could not be updated.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <main className="auth-page">
+      <section className="auth-card">
+        <div className="auth-brand"><img src="/SmartAttend_AI_Logo.png" alt="SmartAttend AI" /><div><strong>SmartAttend AI</strong><span>Password reset</span></div></div>
+        <div className="auth-heading">
+          <p className="eyebrow">Account recovery</p>
+          <h1>Set a new password</h1>
+          <p>Choose a new local password for {email}.</p>
+        </div>
+        <form className="auth-form" onSubmit={submit}>
+          <label>New password<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" minLength={6} required placeholder="At least 6 characters" /></label>
+          <label>Confirm new password<input type="password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} autoComplete="new-password" minLength={6} required placeholder="Re-enter the new password" /></label>
+          {error && <p className="auth-feedback error">{error}</p>}
+          {done && <p className="auth-feedback">Password updated. Taking you back to sign in…</p>}
+          <button className="primary-button auth-submit" disabled={busy || done}>{busy ? 'Updating…' : 'Update password'} <ArrowRight size={16} /></button>
+          <button type="button" className="auth-forgot" onClick={onDone} disabled={busy}>Back to sign in</button>
+        </form>
       </section>
     </main>
   );
@@ -680,8 +618,32 @@ function EmptyPage({ page, onNavigate }: { page: Exclude<Page, 'dashboard' | 'ki
 }
 
 function SettingsPage() {
-  return <><PageHeading eyebrow="Configuration" title="Settings" description="Review how SmartAttend AI connects to your local services." />
-    <div className="settings-grid"><section className="panel settings-card"><div className="settings-icon"><Activity size={19} /></div><div><h2>Local backend</h2><p>API base URL</p><code>http://localhost:8000/api/v1</code></div><span className="status-pill offline"><span /> Not connected</span></section><section className="panel settings-card"><div className="settings-icon cyan"><Camera size={19} /></div><div><h2>Camera access</h2><p>Webcam permission is requested only from the kiosk.</p><span className="settings-note"><CheckCircle2 size={15} /> Ready to request access</span></div></section></div>
+  const workbook = useWorkbookState();
+  return <><PageHeading eyebrow="Configuration" title="Settings" description="Review how SmartAttend AI stores accounts and connects to your local services." />
+    <div className="settings-grid">
+      <section className="panel settings-card">
+        <div className="settings-icon"><Activity size={19} /></div>
+        <div><h2>Local accounts</h2><p>Accounts and hashed passwords are stored only in this browser.</p><code>Browser local storage</code></div>
+        <span className="status-pill online"><span /> Ready</span>
+      </section>
+      <section className="panel settings-card">
+        <div className="settings-icon teal"><FileSpreadsheet size={19} /></div>
+        <div>
+          <h2>Excel database</h2>
+          <p>Every sign-in and sign-up is mirrored to an Excel workbook on this PC.</p>
+          <button className="secondary-button" type="button" onClick={() => void connectWorkbook()} disabled={!workbook.supported}>
+            <FileSpreadsheet size={15} /> {workbook.connected ? `Connected: ${workbook.fileName}` : 'Connect Excel file'}
+          </button>
+          <span className={`workbook-status ${workbook.connected ? 'online' : 'offline'}`}>
+            {workbook.message || (workbook.supported ? 'Connect once and account changes are saved automatically.' : 'Direct Excel saving needs Chrome or Edge.')}
+          </span>
+        </div>
+      </section>
+      <section className="panel settings-card">
+        <div className="settings-icon cyan"><Camera size={19} /></div>
+        <div><h2>Camera access</h2><p>Webcam permission is requested only from the kiosk.</p><span className="settings-note"><CheckCircle2 size={15} /> Ready to request access</span></div>
+      </section>
+    </div>
   </>;
 }
 
