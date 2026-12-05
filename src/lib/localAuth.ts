@@ -62,12 +62,27 @@ export type SignUpInput = {
   phone: string;
 };
 
+export type AuthEventType = 'sign-up' | 'sign-in';
+export type AuthEventResult = 'success' | 'failed';
+
+export type AuthEvent = {
+  timestamp: string;
+  event: AuthEventType;
+  email: string;
+  role: PortalRole | '';
+  result: AuthEventResult;
+  approval_status: ApprovalStatus | '';
+  detail: string;
+};
+
 export const OWNER_EMAIL = 'smartattendai1006@gmail.com';
 
 const ACCOUNTS_KEY = 'smartattend.accounts.v1';
 const SESSION_KEY = 'smartattend.session.v1';
 const RECORDS_KEY = 'smartattend.records.v1';
+const AUTH_LOG_KEY = 'smartattend.authlog.v1';
 const WORKBOOK_SHEET = 'Accounts';
+const LOG_SHEET = 'Login log';
 const WORKBOOK_FILE = 'SmartAttend-Accounts.xlsx';
 const HANDLE_DB = 'smartattend-backend';
 const HANDLE_STORE = 'file-handles';
@@ -85,6 +100,16 @@ const ACCOUNT_COLUMNS = [
   'Password salt',
   'Created at',
   'Last sign-in',
+];
+
+const LOG_COLUMNS = [
+  'Timestamp',
+  'Event',
+  'Email',
+  'Role',
+  'Result',
+  'Approval status',
+  'Detail',
 ];
 
 type FsWritableStream = {
@@ -176,9 +201,36 @@ function readAccounts(): LocalAccount[] {
   }
 }
 
-function writeAccounts(accounts: LocalAccount[]) {
+function saveAccounts(accounts: LocalAccount[]) {
   localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(accounts));
-  void syncWorkbook(accounts);
+}
+
+function writeAccounts(accounts: LocalAccount[]) {
+  saveAccounts(accounts);
+  void syncWorkbook();
+}
+
+function readAuthLog(): AuthEvent[] {
+  try {
+    const raw = localStorage.getItem(AUTH_LOG_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as AuthEvent[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveAuthLog(events: AuthEvent[]) {
+  localStorage.setItem(AUTH_LOG_KEY, JSON.stringify(events));
+}
+
+// Appends one sign-in/sign-up event to the local log. Does not touch the
+// workbook on its own — callers persist accounts and then call syncWorkbook().
+function recordAuthEvent(event: AuthEvent) {
+  const events = readAuthLog();
+  events.push(event);
+  saveAuthLog(events);
 }
 
 function findAccount(accounts: LocalAccount[], email: string) {
@@ -269,32 +321,93 @@ function rowsToAccounts(rows: (string | number | boolean | Date | null)[][]): Lo
   });
 }
 
-async function buildWorkbookBlob(accounts: LocalAccount[]) {
-  return writeXlsxFile(accountsToRows(accounts), { sheet: WORKBOOK_SHEET }).toBlob();
+async function buildWorkbookBlob() {
+  return writeXlsxFile([
+    { data: accountsToRows(readAccounts()), sheet: WORKBOOK_SHEET },
+    { data: authLogToRows(readAuthLog()), sheet: LOG_SHEET },
+  ]).toBlob();
 }
 
-async function writeAccountsToWorkbook(handle: FsFileHandle, accounts: LocalAccount[]) {
-  const blob = await buildWorkbookBlob(accounts);
+function authLogToRows(events: AuthEvent[]) {
+  return [
+    LOG_COLUMNS,
+    ...events.map((event) => [
+      event.timestamp,
+      event.event,
+      event.email,
+      event.role,
+      event.result,
+      event.approval_status,
+      event.detail,
+    ]),
+  ];
+}
+
+function rowsToAuthLog(rows: (string | number | boolean | Date | null)[][]): AuthEvent[] {
+  if (rows.length === 0) return [];
+  const header = rows[0].map((cell) => String(cell ?? '').trim().toLowerCase());
+  const columnIndex = (title: string) => header.indexOf(title.toLowerCase());
+  const text = (row: (string | number | boolean | Date | null)[], title: string) => {
+    const index = columnIndex(title);
+    if (index < 0) return '';
+    return String(row[index] ?? '').trim();
+  };
+
+  return rows.slice(1).flatMap((row) => {
+    const email = text(row, 'Email');
+    const timestamp = text(row, 'Timestamp');
+    if (!email || !timestamp) return [];
+    const eventText = text(row, 'Event');
+    const roleText = text(row, 'Role');
+    const resultText = text(row, 'Result');
+    const approvalText = text(row, 'Approval status');
+    return [{
+      timestamp,
+      event: eventText === 'sign-up' ? 'sign-up' : 'sign-in',
+      email,
+      role: roleText === 'student' ? 'student' : roleText === 'admin' ? 'admin' : '',
+      result: resultText === 'success' ? 'success' : 'failed',
+      approval_status: ['pending', 'approved', 'rejected'].includes(approvalText) ? (approvalText as ApprovalStatus) : '',
+      detail: text(row, 'Detail'),
+    } satisfies AuthEvent];
+  });
+}
+
+async function writeWorkbookToHandle(handle: FsFileHandle) {
+  const blob = await buildWorkbookBlob();
   const writable = await handle.createWritable();
   await writable.write(blob);
   await writable.close();
 }
 
-async function readAccountsFromWorkbook(handle: FsFileHandle) {
+async function readWorkbook(handle: FsFileHandle) {
   const file = await handle.getFile();
   if (file.size === 0) return null;
-  const rows = await readSheet(file, WORKBOOK_SHEET);
-  return rowsToAccounts(rows as (string | number | boolean | Date | null)[][]);
+  const accounts = rowsToAccounts(await readSheet(file, WORKBOOK_SHEET) as (string | number | boolean | Date | null)[][]);
+  let events: AuthEvent[] = [];
+  try {
+    events = rowsToAuthLog(await readSheet(file, LOG_SHEET) as (string | number | boolean | Date | null)[][]);
+  } catch {
+    events = [];
+  }
+  return { accounts, events };
 }
 
-async function syncWorkbook(accounts: LocalAccount[]) {
-  if (!workbookHandle || !workbookState.connected) return;
-  try {
-    await writeAccountsToWorkbook(workbookHandle, accounts);
-    setWorkbookState({ message: `Saved to ${workbookHandle.name}` });
-  } catch (error) {
-    setWorkbookState({ message: error instanceof Error ? `Excel sync failed: ${error.message}` : 'Excel sync failed.' });
-  }
+let workbookSyncQueue: Promise<unknown> = Promise.resolve();
+
+// Serialises writes so two sign-ins never write the file at the same time.
+function syncWorkbook() {
+  if (!workbookHandle || !workbookState.connected) return workbookSyncQueue;
+  const handle = workbookHandle;
+  workbookSyncQueue = workbookSyncQueue.then(async () => {
+    try {
+      await writeWorkbookToHandle(handle);
+      setWorkbookState({ message: `Saved to ${handle.name}` });
+    } catch (error) {
+      setWorkbookState({ message: error instanceof Error ? `Excel sync failed: ${error.message}` : 'Excel sync failed.' });
+    }
+  });
+  return workbookSyncQueue;
 }
 
 function openHandleDb(): Promise<IDBDatabase> {
@@ -350,16 +463,17 @@ export async function connectWorkbook() {
       }],
     });
 
-    const existing = await readAccountsFromWorkbook(handle);
+    const existing = await readWorkbook(handle);
     workbookHandle = handle;
     await saveWorkbookHandle(handle);
 
-    if (existing && existing.length > 0) {
-      localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(existing));
-      setWorkbookState({ connected: true, fileName: handle.name, message: `Loaded ${existing.length} account(s) from ${handle.name}` });
+    if (existing && existing.accounts.length > 0) {
+      saveAccounts(existing.accounts);
+      saveAuthLog(existing.events);
+      setWorkbookState({ connected: true, fileName: handle.name, message: `Loaded ${existing.accounts.length} account(s) from ${handle.name}` });
     } else {
       const accounts = readAccounts();
-      await writeAccountsToWorkbook(handle, accounts);
+      await writeWorkbookToHandle(handle);
       setWorkbookState({ connected: true, fileName: handle.name, message: `Saving accounts to ${handle.name}` });
       if (accounts.length === 0) setWorkbookState({ message: `${handle.name} is connected. New accounts will be written here.` });
     }
@@ -379,9 +493,12 @@ export async function restoreWorkbook() {
       setWorkbookState({ fileName: handle.name, message: `Reconnect ${handle.name} to resume saving sign-ins.` });
       return;
     }
-    const accounts = await readAccountsFromWorkbook(handle);
+    const data = await readWorkbook(handle);
     workbookHandle = handle;
-    if (accounts && accounts.length > 0) localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(accounts));
+    if (data && data.accounts.length > 0) {
+      saveAccounts(data.accounts);
+      saveAuthLog(data.events);
+    }
     setWorkbookState({ connected: true, fileName: handle.name, message: `Saving accounts to ${handle.name}` });
   } catch {
     setWorkbookState({ message: 'The saved Excel connection could not be restored.' });
@@ -434,6 +551,16 @@ export async function signUp(input: SignUpInput) {
   const email = normalizeEmail(input.email);
   const accounts = readAccounts();
   if (findAccount(accounts, email)) {
+    recordAuthEvent({
+      timestamp: new Date().toISOString(),
+      event: 'sign-up',
+      email,
+      role: input.requestedRole,
+      result: 'failed',
+      approval_status: '',
+      detail: 'An account with this email already exists',
+    });
+    void syncWorkbook();
     return { user: null as LocalUser | null, error: 'An account with this email already exists. Try signing in instead.', notified: false };
   }
 
@@ -448,8 +575,19 @@ export async function signUp(input: SignUpInput) {
   account.password_hash = await hashPassword(input.password, account.password_salt);
 
   accounts.push(account);
-  writeAccounts(accounts);
+  saveAccounts(accounts);
   setSession(account);
+
+  recordAuthEvent({
+    timestamp: account.created_at,
+    event: 'sign-up',
+    email: account.email,
+    role: account.role,
+    result: 'success',
+    approval_status: account.approval_status,
+    detail: isOwner ? 'Owner account created' : 'Awaiting owner approval',
+  });
+  void syncWorkbook();
 
   let notified = false;
   if (!isOwner) {
@@ -463,16 +601,48 @@ export async function signIn(email: string, password: string) {
   const accounts = readAccounts();
   const account = findAccount(accounts, email);
   if (!account) {
+    recordAuthEvent({
+      timestamp: new Date().toISOString(),
+      event: 'sign-in',
+      email: normalizeEmail(email),
+      role: '',
+      result: 'failed',
+      approval_status: '',
+      detail: 'No local account for this email',
+    });
+    void syncWorkbook();
     return { user: null as LocalUser | null, error: 'No local account exists for this email. Create an account first.' };
   }
   const hash = await hashPassword(password, account.password_salt);
   if (hash !== account.password_hash) {
+    recordAuthEvent({
+      timestamp: new Date().toISOString(),
+      event: 'sign-in',
+      email: account.email,
+      role: account.role,
+      result: 'failed',
+      approval_status: account.approval_status,
+      detail: 'Incorrect password',
+    });
+    void syncWorkbook();
     return { user: null as LocalUser | null, error: 'The email or password is incorrect.' };
   }
 
   account.last_sign_in_at = new Date().toISOString();
-  writeAccounts(accounts);
+  saveAccounts(accounts);
   setSession(account);
+
+  recordAuthEvent({
+    timestamp: account.last_sign_in_at,
+    event: 'sign-in',
+    email: account.email,
+    role: account.role,
+    result: 'success',
+    approval_status: account.approval_status,
+    detail: '',
+  });
+  void syncWorkbook();
+
   return { user: toLocalUser(account), error: null as string | null };
 }
 
